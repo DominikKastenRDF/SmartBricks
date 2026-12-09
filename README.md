@@ -1,0 +1,2 @@
+# SmartBricks
+AI Project
