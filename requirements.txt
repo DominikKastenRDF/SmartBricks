@@ -1,0 +1,6 @@
+ultralytics
+albumentations
+opencv-python
+fastapi
+uvicorn
+pyyaml

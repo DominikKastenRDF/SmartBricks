@@ -1,0 +1,20 @@
+# Python & Virtuelle Umgebung
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# VSCode lokale Einstellungen
+.vscode/
+
+# Große Bilddatensätze (liegen lokal / im Cloud-Speicher)
+data/raw/*
+data/augmented/*
+data/dataset/*
+
+# Trainierte Modell-Gewichte
+models/*
+*.pt
+
+# Ausnahme: Ordnerstruktur im Repo behalten
+!.gitkeep
