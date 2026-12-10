@@ -1,11 +1,15 @@
 # Python & Virtuelle Umgebung
-.venv/
+.venv*/
 venv/
 __pycache__/
 *.py[cod]
 
 # VSCode lokale Einstellungen
 .vscode/
+
+# SharePoint-Zugangsdaten & Login-Cache (sensibel!)
+.env
+.token_cache.bin
 
 # Große Bilddatensätze (liegen lokal / im Cloud-Speicher)
 data/raw/*
