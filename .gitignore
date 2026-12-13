@@ -22,3 +22,5 @@ models/*
 
 # Ausnahme: Ordnerstruktur im Repo behalten
 !.gitkeep
+
+runs/
