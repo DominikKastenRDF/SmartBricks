@@ -93,10 +93,14 @@ def run_bridge_worker():
                         "KiKonfidenz": 0.0,
                     }
                 else:
+                    # Fallback auf haupt_klasse/haupt_regalfach, falls noch eine ältere main.py läuft
+                    alle_steine = api_res.get("alle_klassen") or api_res.get("haupt_klasse", "-")
+                    alle_faecher = api_res.get("alle_regalfaecher") or api_res.get("haupt_regalfach", "-")
+
                     result_data = {
                         "ItemID": item_id,
-                        "ErkannterStein": api_res.get("haupt_klasse"),
-                        "ZugewiesenerRegalplatz": api_res.get("haupt_regalfach", "-"),
+                        "ErkannterStein": alle_steine,
+                        "ZugewiesenerRegalplatz": alle_faecher,
                         "KiKonfidenz": api_res.get("haupt_konfidenz", 0.0),
                     }
 
@@ -110,7 +114,7 @@ def run_bridge_worker():
                 if os.path.exists(archiv_path):
                     os.remove(archiv_path)
                 shutil.move(img_path, archiv_path)
-                print(f"[SharePoint ID {item_id}] Fertig -> {result_data}")
+                print(f"[SharePoint ID {item_id}] Fertig ({anzahl} Stein(e)) -> {result_data}")
 
         except urllib.error.URLError as e:
             print(f"[FEHLER] KI-Server unter {API_URL} nicht erreichbar: {e}")
