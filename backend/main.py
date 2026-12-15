@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 from ultralytics import YOLO
 
-app = FastAPI(title="SmartBricks API", version="1.0.0")
+app = FastAPI(title="SmartBricks API", version="1.1.0")
 
 # CORS aktivieren, damit Microsoft PowerApps / Power Automate / ngrok problemlos zugreifen können
 app.add_middleware(
@@ -20,6 +20,7 @@ app.add_middleware(
 
 # --- 1. KI-Modell laden ---
 MODEL_PATH = "models/best.pt"
+CONFIDENCE_THRESHOLD = 0.45  # Angepasst für Multi-Object-Detection mit V3-Background-Modell
 model = YOLO(MODEL_PATH if os.path.exists(MODEL_PATH) else "yolo11n.pt")
 
 # --- 2. Digitaler Regal-Zwilling & Live-Statistik (In-Memory) ---
@@ -101,16 +102,20 @@ def weise_regalfach_zu(stein_klasse: str) -> dict:
 
 
 def verarbeite_bild(image: Image.Image) -> dict:
-    """Führt die YOLOv11m-Inferenz bei imgsz=960 durch und wendet die Sortierlogik an."""
-    results = model.predict(source=image, imgsz=960, conf=0.6, verbose=False)
+    """Führt die YOLOv11m-Inferenz bei imgsz=960 durch und wertet alle erkannten Steine aus."""
+    results = model.predict(source=image, imgsz=960, conf=CONFIDENCE_THRESHOLD, verbose=False)
     result = results[0]
 
     erkannte_objekte = []
 
-    for box in result.boxes:
+    # Sortierung nach Konfidenz absteigend, damit der sicherste Stein an Index 0 steht
+    sortierte_boxen = sorted(result.boxes, key=lambda b: float(b.conf[0]), reverse=True)
+
+    for idx, box in enumerate(sortierte_boxen, start=1):
         cls_id = int(box.cls[0])
         stein_klasse = model.names[cls_id]
         konfidenz = round(float(box.conf[0]), 3)
+        bbox = [round(float(coord), 1) for coord in box.xyxy[0].tolist()]
         statistik["gesamt_erkannt"] += 1
 
         # Sonderklassen-Logik (falls im Modell vorhanden)
@@ -119,11 +124,15 @@ def verarbeite_bild(image: Image.Image) -> dict:
             statistik["ausschuss_beschaedigt"] += 1
             erkannte_objekte.append(
                 {
+                    "id": idx,
                     "klasse": stein_klasse,
+                    "form": "-",
+                    "farbe": "-",
                     "konfidenz": konfidenz,
                     "status": "AUSSCHUSS",
                     "regalfach": "AUSSCHUSS_BOX",
                     "fuellstand": 0,
+                    "bbox": bbox,
                     "hinweis": "Beschädigter Stein erkannt – aussortiert.",
                 }
             )
@@ -133,11 +142,15 @@ def verarbeite_bild(image: Image.Image) -> dict:
             statistik["hinweis_zusammengesteckt"] += 1
             erkannte_objekte.append(
                 {
+                    "id": idx,
                     "klasse": stein_klasse,
+                    "form": "-",
+                    "farbe": "-",
                     "konfidenz": konfidenz,
                     "status": "MANUELLE_PRUEFUNG",
                     "regalfach": "TRENN_STATION",
                     "fuellstand": 0,
+                    "bbox": bbox,
                     "hinweis": "Zusammengesteckte Steine erkannt – bitte manuell trennen.",
                 }
             )
@@ -154,6 +167,7 @@ def verarbeite_bild(image: Image.Image) -> dict:
 
         erkannte_objekte.append(
             {
+                "id": idx,
                 "klasse": stein_klasse,
                 "form": form,
                 "farbe": farbe,
@@ -161,22 +175,51 @@ def verarbeite_bild(image: Image.Image) -> dict:
                 "status": "EINSORTIERT",
                 "regalfach": zuweisung["fach"],
                 "fuellstand": zuweisung["fuellstand"],
+                "bbox": bbox,
                 "hinweis": zuweisung["hinweis"],
             }
         )
 
-    # Flache Hauptfelder auf oberster Ebene erleichtern das JSON-Parsing in Power Automate / PowerApps
+    # Flache Hauptfelder (für Abwärtskompatibilität mit Einzelstein-Anzeige)
     haupt_ergebnis = erkannte_objekte[0] if erkannte_objekte else None
+
+    # Aggregierte Multi-Brick-Felder für PowerApps-Labels & -Tabellen
+    if erkannte_objekte:
+        alle_klassen = ", ".join(obj["klasse"] for obj in erkannte_objekte)
+        alle_formen = ", ".join(obj["form"] for obj in erkannte_objekte)
+        alle_farben = ", ".join(obj["farbe"] for obj in erkannte_objekte)
+        alle_regalfaecher = ", ".join(obj["regalfach"] for obj in erkannte_objekte)
+        eindeutige_regalfaecher = ", ".join(dict.fromkeys(obj["regalfach"] for obj in erkannte_objekte))
+        zuordnung_text = " | ".join(
+            f"{obj['klasse']} -> {obj['regalfach']} ({int(round(obj['konfidenz'] * 100))}%)"
+            for obj in erkannte_objekte
+        )
+    else:
+        alle_klassen = "Kein Stein erkannt"
+        alle_formen = "-"
+        alle_farben = "-"
+        alle_regalfaecher = "-"
+        eindeutige_regalfaecher = "-"
+        zuordnung_text = "Keine Steine erkannt"
 
     return {
         "erfolg": len(erkannte_objekte) > 0,
         "anzahl_erkannt": len(erkannte_objekte),
+        # Einzel-Hauptfelder (erster/stärkster Stein)
         "haupt_klasse": haupt_ergebnis["klasse"] if haupt_ergebnis else "Kein Stein erkannt",
-        "haupt_form": haupt_ergebnis.get("form", "-") if haupt_ergebnis else "-",
-        "haupt_farbe": haupt_ergebnis.get("farbe", "-") if haupt_ergebnis else "-",
+        "haupt_form": haupt_ergebnis["form"] if haupt_ergebnis else "-",
+        "haupt_farbe": haupt_ergebnis["farbe"] if haupt_ergebnis else "-",
         "haupt_regalfach": haupt_ergebnis["regalfach"] if haupt_ergebnis else "-",
         "haupt_konfidenz": haupt_ergebnis["konfidenz"] if haupt_ergebnis else 0.0,
         "haupt_status": haupt_ergebnis["status"] if haupt_ergebnis else "NICHTS_ERKANNT",
+        # Neue Multi-Brick-Summenfelder (für mehrere Steine gleichzeitig)
+        "alle_klassen": alle_klassen,
+        "alle_formen": alle_formen,
+        "alle_farben": alle_farben,
+        "alle_regalfaecher": alle_regalfaecher,
+        "eindeutige_regalfaecher": eindeutige_regalfaecher,
+        "zuordnung_text": zuordnung_text,
+        # Vollständige Liste aller erkannten Steine (ideal für PowerApps Gallery)
         "objekte": erkannte_objekte,
         "statistik": statistik,
     }
@@ -190,6 +233,7 @@ def health_check():
         "status": "online",
         "eigenes_modell_aktiv": os.path.exists(MODEL_PATH),
         "modell_pfad": MODEL_PATH,
+        "confidence_threshold": CONFIDENCE_THRESHOLD,
         "statistik": statistik,
     }
 
