@@ -102,7 +102,7 @@ def weise_regalfach_zu(stein_klasse: str) -> dict:
 
 def verarbeite_bild(image: Image.Image) -> dict:
     """Führt die YOLOv11m-Inferenz bei imgsz=960 durch und wendet die Sortierlogik an."""
-    results = model.predict(source=image, imgsz=960, conf=0.5, verbose=False)
+    results = model.predict(source=image, imgsz=960, conf=0.6, verbose=False)
     result = results[0]
 
     erkannte_objekte = []

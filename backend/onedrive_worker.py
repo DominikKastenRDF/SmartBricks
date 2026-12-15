@@ -84,8 +84,8 @@ def run_bridge_worker():
                 api_res = sende_an_fastapi(img_path)
 
                 # Exaktes JSON-Schema für Power Automate Flow 2 ("OneDrive zu SharePoint")
-                anzahl = api_res.get("anzahl_steine", 0)
-                if anzahl == 0 or not api_res.get("haupt_klasse"):
+                anzahl = api_res.get("anzahl_erkannt", 0)
+                if anzahl == 0 or not api_res.get("erfolg"):
                     result_data = {
                         "ItemID": item_id,
                         "ErkannterStein": "Kein Stein erkannt",
