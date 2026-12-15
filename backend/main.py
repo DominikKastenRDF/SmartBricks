@@ -17,8 +17,8 @@ app.add_middleware(
 )
 
 # --- 1. KI-Modell laden ---
-MODEL_PATH = "models/smartbricks_v1/weights/best.pt"
-# Fallback auf vortrainiertes Basismodell, solange euer eigenes Modell noch nicht trainiert wurde
+MODEL_PATH = "models/best.pt"
+# Fallback auf vortrainiertes Basismodell, falls best.pt nicht gefunden wird
 model = YOLO(MODEL_PATH if os.path.exists(MODEL_PATH) else "yolo11n.pt")
 
 # --- 2. Digitaler Regal-Zwilling & Live-Statistik (In-Memory) ---
@@ -74,66 +74,4 @@ def health_check():
 @app.post("/analyze")
 async def analyze_brick(file: UploadFile = File(...)):
     """Nimmt ein Kamerabild entgegen, klassifiziert den Stein und führt die Sortierlogik aus."""
-    try:
-        image_bytes = await file.read()
-        image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Ungültiges Bildformat.")
-
-    # KI-Inferenz ausführen (Konfidenz-Schwellenwert z. B. 0.5)
-    results = model.predict(image, conf=0.5, verbose=False)
-    detections = results[0].boxes
-
-    if len(detections) == 0:
-        return {"status": "kein_stein_erkannt", "nachricht": "Bitte Stein mittig platzieren."}
-
-    auswertungen = []
-
-    for box in detections:
-        cls_id = int(box.cls[0])
-        konfidenz = round(float(box.conf[0]), 3)
-        klassen_name = model.names[cls_id]
-        statistik["gesamt_erkannt"] += 1
-
-        # Sonderklasse 1: Zusammengesteckt
-        if klassen_name == "Zusammengesteckt":
-            statistik["hinweis_zusammengesteckt"] += 1
-            auswertungen.append({
-                "klasse": klassen_name,
-                "konfidenz": konfidenz,
-                "aktion": "TRENNEN",
-                "nachricht": "Steine sind zusammengesteckt! Bitte zuerst trennen und erneut scannen."
-            })
-
-        # Sonderklasse 2: Beschädigt
-        elif klassen_name == "Beschädigt":
-            statistik["ausschuss_beschaedigt"] += 1
-            auswertungen.append({
-                "klasse": klassen_name,
-                "konfidenz": konfidenz,
-                "aktion": "AUSSCHUSS",
-                "nachricht": "Beschädigter Stein erkannt! Bitte in den Ausschuss-Behälter aussortieren."
-            })
-
-        # Regulärer Standardstein
-        else:
-            statistik["erfolgreich_einsortiert"] += 1
-            zuweisung = weise_regalfach_zu(klassen_name)
-            auswertungen.append({
-                "klasse": klassen_name,
-                "konfidenz": konfidenz,
-                "aktion": "EINSORTIEREN",
-                "ziel_fach": zuweisung["fach"],
-                "nachricht": f"In Fach {zuweisung['fach']} einsortieren ({zuweisung['hinweis']})."
-            })
-
-    return {
-        "erkannte_objekte": len(auswertungen),
-        "ergebnisse": auswertungen,
-        "aktuelle_statistik": statistik
-    }
-
-@app.get("/regal")
-def get_regal_status():
-    """Gibt die aktuelle Belegung aller Regalfächer zurück."""
-    return {"regal": regal_struktur, "statistik": statistik}
+    try
