@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+import urllib.request
 import subprocess
 import threading
 import tkinter as tk
@@ -9,8 +11,8 @@ from tkinter import scrolledtext
 class SmartBricksLauncher:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("SmartBricks KI-Server Steuerung")
-        self.root.geometry("760x500")
+        self.root.title("SmartBricks KI-Server & Bridge Steuerung")
+        self.root.geometry("780x500")
         self.root.configure(bg="#1e1e1e")
 
         # Arbeitsverzeichnis sicher auf den Projekt-Hauptordner setzen
@@ -21,8 +23,8 @@ class SmartBricksLauncher:
             self.project_dir = current_dir
         os.chdir(self.project_dir)
 
-        self.process: subprocess.Popen | None = None
-        self.tunnel_url: str | None = None
+        self.server_process: subprocess.Popen | None = None
+        self.worker_process: subprocess.Popen | None = None
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -34,7 +36,7 @@ class SmartBricksLauncher:
 
         title_label = tk.Label(
             header_frame,
-            text="SmartBricks API & KI-Server",
+            text="SmartBricks API & OneDrive-Bridge",
             font=("Segoe UI", 14, "bold"),
             fg="#ffffff",
             bg="#1e1e1e",
@@ -56,7 +58,7 @@ class SmartBricksLauncher:
 
         self.start_btn = tk.Button(
             btn_frame,
-            text="▶  KI-Server STARTEN",
+            text="▶  ALLES STARTEN (Server + Bridge)",
             font=("Segoe UI", 11, "bold"),
             bg="#2e7d32",
             fg="#ffffff",
@@ -66,13 +68,13 @@ class SmartBricksLauncher:
             padx=18,
             pady=8,
             cursor="hand2",
-            command=self.start_server,
+            command=self.start_all,
         )
         self.start_btn.pack(side="left", padx=(0, 10))
 
         self.stop_btn = tk.Button(
             btn_frame,
-            text="■  KI-Server STOPPEN",
+            text="■  ALLES STOPPEN",
             font=("Segoe UI", 11, "bold"),
             bg="#c62828",
             fg="#ffffff",
@@ -83,16 +85,16 @@ class SmartBricksLauncher:
             pady=8,
             cursor="hand2",
             state="disabled",
-            command=self.stop_server,
+            command=self.stop_all,
         )
         self.stop_btn.pack(side="left", padx=(0, 10))
 
-        # ngrok-Tunnel über pyngrok standardmäßig aktivieren
-        self.use_ngrok_var = tk.BooleanVar(value=True)
-        self.ngrok_check = tk.Checkbutton(
+        # Checkbox für die OneDrive-Bridge standardmäßig aktiv
+        self.use_worker_var = tk.BooleanVar(value=True)
+        self.worker_check = tk.Checkbutton(
             btn_frame,
-            text="ngrok Tunnel (Port 8000) mitstarten",
-            variable=self.use_ngrok_var,
+            text="OneDrive-Bridge (onedrive_worker.py) mitstarten",
+            variable=self.use_worker_var,
             font=("Segoe UI", 10),
             fg="#cccccc",
             bg="#1e1e1e",
@@ -100,49 +102,7 @@ class SmartBricksLauncher:
             activebackground="#1e1e1e",
             activeforeground="#ffffff",
         )
-        self.ngrok_check.pack(side="right")
-
-        # --- URL-Leiste für schnelles Kopieren in Power Automate ---
-        url_frame = tk.Frame(self.root, bg="#252526", pady=6, padx=15)
-        url_frame.pack(fill="x", padx=15, pady=(6, 0))
-
-        tk.Label(
-            url_frame,
-            text="Power Automate URL:",
-            font=("Segoe UI", 9, "bold"),
-            fg="#aaaaaa",
-            bg="#252526",
-        ).pack(side="left")
-
-        self.url_var = tk.StringVar(value="Noch nicht gestartet")
-        self.url_entry = tk.Entry(
-            url_frame,
-            textvariable=self.url_var,
-            font=("Consolas", 10),
-            fg="#4fc3f7",
-            bg="#121212",
-            readonlybackground="#121212",
-            relief="flat",
-            state="readonly",
-        )
-        self.url_entry.pack(side="left", fill="x", expand=True, padx=10)
-
-        self.copy_btn = tk.Button(
-            url_frame,
-            text="URL kopieren",
-            font=("Segoe UI", 9),
-            bg="#0277bd",
-            fg="#ffffff",
-            activebackground="#01579b",
-            activeforeground="#ffffff",
-            relief="flat",
-            padx=10,
-            pady=2,
-            state="disabled",
-            cursor="hand2",
-            command=self.copy_url,
-        )
-        self.copy_btn.pack(side="right")
+        self.worker_check.pack(side="right")
 
         # --- Terminal-Ausgabe (Live-Logs) ---
         log_frame = tk.Frame(self.root, bg="#1e1e1e", padx=15, pady=10)
@@ -161,13 +121,7 @@ class SmartBricksLauncher:
 
         self.append_log(f"Arbeitsverzeichnis: {self.project_dir}\n")
         self.append_log(f"Python-Umgebung:    {sys.executable}\n")
-        self.append_log("Bereit. Klicke auf 'KI-Server STARTEN'.\n" + "-" * 70 + "\n")
-
-    def copy_url(self):
-        if self.tunnel_url:
-            self.root.clipboard_clear()
-            self.root.clipboard_append(self.tunnel_url)
-            self.append_log(f"[SYSTEM] URL in Zwischenablage kopiert: {self.tunnel_url}\n")
+        self.append_log("Bereit. Klicke auf 'ALLES STARTEN'.\n" + "-" * 70 + "\n")
 
     def append_log(self, text: str):
         self.log_box.configure(state="normal")
@@ -175,48 +129,94 @@ class SmartBricksLauncher:
         self.log_box.see("end")
         self.log_box.configure(state="disabled")
 
-    def _stream_output(self, pipe):
+    def _stream_output(self, pipe, prefix: str = ""):
         try:
             for line in iter(pipe.readline, ""):
                 if line:
-                    self.root.after(0, self.append_log, line)
+                    self.root.after(0, self.append_log, f"{prefix}{line}")
         except Exception:
             pass
         finally:
             pipe.close()
 
-    def _set_url_ui(self, url: str):
-        self.url_var.set(url)
-        self.copy_btn.configure(state="normal")
+    def _wait_and_start_worker(self):
+        """Wartet, bis FastAPI auf Port 8000 antwortet, und startet dann den OneDrive-Worker."""
+        worker_script = os.path.join(self.project_dir, "backend", "onedrive_worker.py")
+        if not os.path.exists(worker_script):
+            self.root.after(
+                0,
+                self.append_log,
+                f"[FEHLER] Datei nicht gefunden: {worker_script}\n",
+            )
+            return
 
-    def _start_pyngrok(self):
+        # Bis zu 20 Sekunden warten, bis FastAPI bereit ist (YOLOv11m-Ladezeit)
+        server_ready = False
+        for _ in range(40):
+            if self.server_process is None or self.server_process.poll() is not None:
+                return
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8000/docs", timeout=1):
+                    server_ready = True
+                    break
+            except Exception:
+                time.sleep(0.5)
+
+        if not server_ready:
+            self.root.after(
+                0,
+                self.append_log,
+                "[WARNUNG] FastAPI hat nicht rechtzeitig geantwortet – starte Bridge trotzdem...\n",
+            )
+
+        self.root.after(
+            0, self.append_log, "\n[SYSTEM] Starte OneDrive-Bridge Worker...\n"
+        )
+
+        # -u erzwingt ungepufferte Ausgaben, damit Logs sofort im Fenster erscheinen
+        cmd = [sys.executable, "-u", worker_script]
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
         try:
-            from pyngrok import ngrok
-
-            tunnel = ngrok.connect(8000, "http")
-            self.tunnel_url = tunnel.public_url
-            self.root.after(0, self._set_url_ui, self.tunnel_url)
-            self.root.after(
-                0,
-                self.append_log,
-                f"\n[NGROK] Tunnel aktiv: {self.tunnel_url}\n"
-                f"        (Web-Interface: http://127.0.0.1:4040)\n\n",
+            self.worker_process = subprocess.Popen(
+                cmd,
+                cwd=self.project_dir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                creationflags=creationflags,
             )
-        except ImportError:
-            self.root.after(
-                0,
-                self.append_log,
-                "[FEHLER] 'pyngrok' nicht installiert. Bitte 'pip install pyngrok' ausführen.\n",
-            )
+            threading.Thread(
+                target=self._stream_output,
+                args=(self.worker_process.stdout, "[BRIDGE] "),
+                daemon=True,
+            ).start()
         except Exception as exc:
             self.root.after(
                 0,
                 self.append_log,
-                f"[FEHLER] ngrok konnte nicht gestartet werden: {exc}\n",
+                f"[FEHLER] OneDrive-Worker konnte nicht gestartet werden: {exc}\n",
             )
 
-    def start_server(self):
-        if self.process is not None and self.process.poll() is None:
+    def _kill_process_tree(self, proc: subprocess.Popen | None):
+        if proc is None:
+            return
+        if proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                )
+            else:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+    def start_all(self):
+        if self.server_process is not None and self.server_process.poll() is None:
             return
 
         self.append_log("\n[SYSTEM] Starte FastAPI & lade YOLOv11m-Modell...\n")
@@ -235,7 +235,7 @@ class SmartBricksLauncher:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
         try:
-            self.process = subprocess.Popen(
+            self.server_process = subprocess.Popen(
                 cmd,
                 cwd=self.project_dir,
                 stdout=subprocess.PIPE,
@@ -249,53 +249,38 @@ class SmartBricksLauncher:
             return
 
         threading.Thread(
-            target=self._stream_output, args=(self.process.stdout,), daemon=True
+            target=self._stream_output,
+            args=(self.server_process.stdout, "[API] "),
+            daemon=True,
         ).start()
 
-        if self.use_ngrok_var.get():
-            self.url_var.set("Baue Tunnel auf...")
-            self.append_log("[SYSTEM] Baue ngrok Tunnel auf Port 8000 auf...\n")
-            threading.Thread(target=self._start_pyngrok, daemon=True).start()
-        else:
-            self.url_var.set("Nur lokal (http://127.0.0.1:8000)")
+        if self.use_worker_var.get():
+            threading.Thread(target=self._wait_and_start_worker, daemon=True).start()
 
-        self.status_label.configure(text="● LÄUFT (Port 8000)", fg="#4caf50")
+        self.status_label.configure(text="● LÄUFT (API + Bridge)", fg="#4caf50")
         self.start_btn.configure(state="disabled")
         self.stop_btn.configure(state="normal")
-        self.ngrok_check.configure(state="disabled")
+        self.worker_check.configure(state="disabled")
 
-    def stop_server(self):
-        self.append_log("\n[SYSTEM] Stoppe Server...\n")
+    def stop_all(self):
+        self.append_log("\n[SYSTEM] Stoppe KI-Server und OneDrive-Bridge...\n")
 
-        if self.tunnel_url:
-            try:
-                from pyngrok import ngrok
+        self._kill_process_tree(self.worker_process)
+        self.worker_process = None
 
-                ngrok.disconnect(self.tunnel_url)
-                ngrok.kill()
-                self.append_log("[SYSTEM] ngrok Tunnel beendet.\n")
-            except Exception:
-                pass
-            self.tunnel_url = None
+        self._kill_process_tree(self.server_process)
+        self.server_process = None
 
-        if self.process is not None and self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-            self.process = None
-
-        self.url_var.set("Gestoppt")
-        self.copy_btn.configure(state="disabled")
         self.status_label.configure(text="● GESTOPPT", fg="#f44336")
         self.start_btn.configure(state="normal")
         self.stop_btn.configure(state="disabled")
-        self.ngrok_check.configure(state="normal")
-        self.append_log("[SYSTEM] KI-Server wurde sauber beendet.\n" + "-" * 70 + "\n")
+        self.worker_check.configure(state="normal")
+        self.append_log(
+            "[SYSTEM] Alle Dienste wurden sauber beendet.\n" + "-" * 70 + "\n"
+        )
 
     def on_close(self):
-        self.stop_server()
+        self.stop_all()
         self.root.destroy()
 
 

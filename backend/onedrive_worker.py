@@ -7,7 +7,7 @@ import urllib.error
 import uuid
 
 # --- 1. PFAD ZUM LOKALEN ONEDRIVE-ORDNER ---
-BRIDGE_DIR = r"C:\Users\Domin\Rudolf-Diesel-Fachschule - Nürnberg\SmartBricks_Bridge"
+BRIDGE_DIR = r"C:\Users\Domin\Rudolf-Diesel-Fachschule - Nürnberg\WIV_2527_KiKon - Kasten_SmartBricks"
 
 INBOX_DIR = os.path.join(BRIDGE_DIR, "inbox")
 OUTBOX_DIR = os.path.join(BRIDGE_DIR, "outbox")
