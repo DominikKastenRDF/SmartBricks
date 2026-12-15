@@ -97,11 +97,16 @@ def run_bridge_worker():
                     alle_steine = api_res.get("alle_klassen") or api_res.get("haupt_klasse", "-")
                     alle_faecher = api_res.get("alle_regalfaecher") or api_res.get("haupt_regalfach", "-")
 
+                    # Konfidenz als Prozentwert (z. B. 96.1) übernehmen
+                    konfidenz_wert = float(api_res.get("haupt_konfidenz", 0.0))
+                    if 0.0 < konfidenz_wert <= 1.0:
+                        konfidenz_wert = round(konfidenz_wert * 100, 1)
+
                     result_data = {
                         "ItemID": item_id,
                         "ErkannterStein": alle_steine,
                         "ZugewiesenerRegalplatz": alle_faecher,
-                        "KiKonfidenz": api_res.get("haupt_konfidenz", 0.0),
+                        "KiKonfidenz": konfidenz_wert,
                     }
 
                 # Ergebnis als {item_id}.json in die Outbox schreiben

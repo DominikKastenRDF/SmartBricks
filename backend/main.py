@@ -114,7 +114,8 @@ def verarbeite_bild(image: Image.Image) -> dict:
     for idx, box in enumerate(sortierte_boxen, start=1):
         cls_id = int(box.cls[0])
         stein_klasse = model.names[cls_id]
-        konfidenz = round(float(box.conf[0]), 3)
+        # Konfidenz direkt als Prozentzahl (z. B. 96.1 statt 0.961)
+        konfidenz = round(float(box.conf[0]) * 100, 1)
         bbox = [round(float(coord), 1) for coord in box.xyxy[0].tolist()]
         statistik["gesamt_erkannt"] += 1
 
@@ -189,9 +190,10 @@ def verarbeite_bild(image: Image.Image) -> dict:
         alle_formen = ", ".join(obj["form"] for obj in erkannte_objekte)
         alle_farben = ", ".join(obj["farbe"] for obj in erkannte_objekte)
         alle_regalfaecher = ", ".join(obj["regalfach"] for obj in erkannte_objekte)
+        alle_konfidenzen = ", ".join(f"{obj['konfidenz']:.1f}".replace(".", ",") for obj in erkannte_objekte)
         eindeutige_regalfaecher = ", ".join(dict.fromkeys(obj["regalfach"] for obj in erkannte_objekte))
         zuordnung_text = " | ".join(
-            f"{obj['klasse']} -> {obj['regalfach']} ({int(round(obj['konfidenz'] * 100))}%)"
+            f"{obj['klasse']} -> {obj['regalfach']} ({obj['konfidenz']:.1f}%)"
             for obj in erkannte_objekte
         )
     else:
@@ -199,6 +201,7 @@ def verarbeite_bild(image: Image.Image) -> dict:
         alle_formen = "-"
         alle_farben = "-"
         alle_regalfaecher = "-"
+        alle_konfidenzen = "0,0"
         eindeutige_regalfaecher = "-"
         zuordnung_text = "Keine Steine erkannt"
 
@@ -217,6 +220,7 @@ def verarbeite_bild(image: Image.Image) -> dict:
         "alle_formen": alle_formen,
         "alle_farben": alle_farben,
         "alle_regalfaecher": alle_regalfaecher,
+        "alle_konfidenzen": alle_konfidenzen,
         "eindeutige_regalfaecher": eindeutige_regalfaecher,
         "zuordnung_text": zuordnung_text,
         # Vollständige Liste aller erkannten Steine (ideal für PowerApps Gallery)
