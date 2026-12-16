@@ -2,107 +2,132 @@ import os
 import json
 import time
 import shutil
-from PIL import Image
-from ultralytics import YOLO
+import urllib.request
+import urllib.error
+import uuid
 
-# --- 1. PFAD ZUM LOKALEN ONEDRIVE-ORDNER ANPASSEN ---
-BRIDGE_DIR = r"C:\Users\Domin\Rudolf-Diesel-Fachschule - Nürnberg\SmartBricks_Bridge"
+# --- 1. PFAD ZUM LOKALEN ONEDRIVE-ORDNER ---
+BRIDGE_DIR = r"C:\Users\Domin\Rudolf-Diesel-Fachschule - Nürnberg\WIV_2527_KiKon - Kasten_SmartBricks"
 
 INBOX_DIR = os.path.join(BRIDGE_DIR, "inbox")
 OUTBOX_DIR = os.path.join(BRIDGE_DIR, "outbox")
 PROCESSED_DIR = os.path.join(BRIDGE_DIR, "processed")
 
+API_URL = "http://127.0.0.1:8000/analyze"
+
 for folder in [INBOX_DIR, OUTBOX_DIR, PROCESSED_DIR]:
     os.makedirs(folder, exist_ok=True)
 
-# --- 2. KI-Modell & Regal-Logik laden ---
-MODEL_PATH = "models/smartbricks_v1/weights/best.pt"
-model = YOLO(MODEL_PATH if os.path.exists(MODEL_PATH) else "yolo11n.pt")
 
-MAX_FACH_KAPAZITAET = 50
-regal_struktur = {
-    f"Stein_{c}": {"fach": f"{row}{col}", "fuellstand": 0}
-    for c, (row, col) in zip(
-        "ABCDEFGHIJ",
-        [("A",1),("A",2),("A",3),("A",4),("B",1),("B",2),("B",3),("B",4),("C",1),("C",2)]
+def warte_auf_datei_freigabe(dateipfad: str, timeout: float = 10.0) -> bool:
+    """Wartet, bis OneDrive die Bilddatei vollständig heruntergeladen hat."""
+    start = time.time()
+    letzte_groesse = -1
+
+    while time.time() - start < timeout:
+        try:
+            aktuelle_groesse = os.path.getsize(dateipfad)
+            if aktuelle_groesse > 0 and aktuelle_groesse == letzte_groesse:
+                with open(dateipfad, "rb"):
+                    return True
+            letzte_groesse = aktuelle_groesse
+        except (OSError, PermissionError):
+            pass
+        time.sleep(0.4)
+    return False
+
+
+def sende_an_fastapi(dateipfad: str) -> dict:
+    """Sendet das Bild an den laufenden SmartBricks FastAPI-Server."""
+    boundary = f"----SmartBricksBoundary{uuid.uuid4().hex}"
+    dateiname = os.path.basename(dateipfad)
+
+    with open(dateipfad, "rb") as f:
+        bild_daten = f.read()
+
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{dateiname}"\r\n'
+        f"Content-Type: image/jpeg\r\n\r\n"
+    ).encode("utf-8") + bild_daten + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    req = urllib.request.Request(
+        API_URL,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
     )
-}
 
-def weise_regalfach_zu(stein_klasse: str) -> str:
-    if stein_klasse not in regal_struktur:
-        regal_struktur[stein_klasse] = {"fach": f"NEU_{len(regal_struktur)+1}", "fuellstand": 0}
-    fach_info = regal_struktur[stein_klasse]
-    if fach_info["fuellstand"] >= MAX_FACH_KAPAZITAET:
-        neues_fach = f"{fach_info['fach']}_2"
-        regal_struktur[stein_klasse] = {"fach": neues_fach, "fuellstand": 1}
-        return neues_fach
-    fach_info["fuellstand"] += 1
-    return fach_info["fach"]
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.loads(response.read().decode("utf-8"))
 
-# --- 3. Überwachungs-Loop für den OneDrive-Ordner ---
+
+# --- 2. Überwachungs-Loop für den OneDrive-Ordner ---
 def run_bridge_worker():
     print(f"Überwache OneDrive-Inbox: {INBOX_DIR}")
+    print(f"Verbinde mit lokalem KI-Server: {API_URL}")
     print("Warte auf neue Bilder aus SharePoint / Power Automate...")
 
     while True:
         try:
             for filename in os.listdir(INBOX_DIR):
-                if not filename.lower().endswith(('.png', '.jpg', '.jpeg')):
+                if not filename.lower().endswith((".png", ".jpg", ".jpeg")):
                     continue
 
                 img_path = os.path.join(INBOX_DIR, filename)
                 item_id, _ = os.path.splitext(filename)  # Dateiname = SharePoint Element-ID
 
-                # Kurz warten, bis OneDrive die Datei vollständig heruntergeladen hat
-                time.sleep(0.5)
-                try:
-                    image = Image.open(img_path).convert("RGB")
-                except Exception:
+                if not warte_auf_datei_freigabe(img_path):
                     continue  # Datei wird gerade noch von OneDrive geschrieben
 
-                print(f"\n[SharePoint ID {item_id}] Bild erkannt – starte KI-Analyse...")
-                results = model.predict(image, conf=0.5, verbose=False)
-                detections = results[0].boxes
+                print(f"\n[SharePoint ID {item_id}] Bild erkannt – sende an KI-Server...")
+                api_res = sende_an_fastapi(img_path)
 
-                if len(detections) == 0:
+                # Exaktes JSON-Schema für Power Automate Flow 2 ("OneDrive zu SharePoint")
+                anzahl = api_res.get("anzahl_erkannt", 0)
+                if anzahl == 0 or not api_res.get("erfolg"):
                     result_data = {
                         "ItemID": item_id,
                         "ErkannterStein": "Kein Stein erkannt",
                         "ZugewiesenerRegalplatz": "-",
-                        "KiKonfidenz": 0.0
+                        "KiKonfidenz": 0.0,
                     }
                 else:
-                    best_box = max(detections, key=lambda b: float(b.conf[0]))
-                    klasse = model.names[int(best_box.cls[0])]
-                    konfidenz = round(float(best_box.conf[0]), 3)
+                    # Fallback auf haupt_klasse/haupt_regalfach, falls noch eine ältere main.py läuft
+                    alle_steine = api_res.get("alle_klassen") or api_res.get("haupt_klasse", "-")
+                    alle_faecher = api_res.get("alle_regalfaecher") or api_res.get("haupt_regalfach", "-")
 
-                    if klasse == "Zusammengesteckt":
-                        regalplatz = "TRENNEN (Manuell)"
-                    elif klasse == "Beschädigt":
-                        regalplatz = "AUSSCHUSS"
-                    else:
-                        regalplatz = weise_regalfach_zu(klasse)
+                    # Konfidenz als Prozentwert (z. B. 96.1) übernehmen
+                    konfidenz_wert = float(api_res.get("haupt_konfidenz", 0.0))
+                    if 0.0 < konfidenz_wert <= 1.0:
+                        konfidenz_wert = round(konfidenz_wert * 100, 1)
 
                     result_data = {
                         "ItemID": item_id,
-                        "ErkannterStein": klasse,
-                        "ZugewiesenerRegalplatz": regalplatz,
-                        "KiKonfidenz": konfidenz
+                        "ErkannterStein": alle_steine,
+                        "ZugewiesenerRegalplatz": alle_faecher,
+                        "KiKonfidenz": konfidenz_wert,
                     }
 
-                # Ergebnis als JSON in die Outbox schreiben (für Power Automate Flow 2)
+                # Ergebnis als {item_id}.json in die Outbox schreiben
                 out_json_path = os.path.join(OUTBOX_DIR, f"{item_id}.json")
                 with open(out_json_path, "w", encoding="utf-8") as f:
                     json.dump(result_data, f, ensure_ascii=False)
 
                 # Verarbeitetes Bild ins Archiv verschieben
-                shutil.move(img_path, os.path.join(PROCESSED_DIR, filename))
-                print(f"[SharePoint ID {item_id}] Fertig -> {result_data}")
+                archiv_path = os.path.join(PROCESSED_DIR, filename)
+                if os.path.exists(archiv_path):
+                    os.remove(archiv_path)
+                shutil.move(img_path, archiv_path)
+                print(f"[SharePoint ID {item_id}] Fertig ({anzahl} Stein(e)) -> {result_data}")
 
+        except urllib.error.URLError as e:
+            print(f"[FEHLER] KI-Server unter {API_URL} nicht erreichbar: {e}")
         except Exception as e:
             print(f"Fehler im Bridge-Worker: {e}")
 
         time.sleep(1)
+
 
 if __name__ == "__main__":
     run_bridge_worker()
