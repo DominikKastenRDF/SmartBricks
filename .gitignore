@@ -11,16 +11,28 @@ __pycache__/
 .env
 .token_cache.bin
 
-# Große Bilddatensätze (liegen lokal / im Cloud-Speicher)
+# Lokale Arbeits-Bilddatensätze (bleiben lokal)
 data/raw/*
 data/augmented/*
 data/dataset/*
 
-# Trainierte Modell-Gewichte
-models/*
+# Versionierte Datensätze & Trainings-Ergebnisse (werden auf GitHub getrackt)
+!data/test_v1/
+!data/test_v2/
+!data/test_v3/
+!data/test_v4/
+!data/trained_data_v2/
+!data/trained_data_v3/
+!data/trained_data_v4/
+
+# Archive & doppelte Gewichte ignorieren, nur finales models/best.pt behalten
+*.zip
 *.pt
+models/*
+!models/best.pt
 
 # Ausnahme: Ordnerstruktur im Repo behalten
 !.gitkeep
 
+# Lokale Trainings-Logs
 runs/

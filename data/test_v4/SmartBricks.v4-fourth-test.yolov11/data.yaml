@@ -1,0 +1,13 @@
+train: ../train/images
+val: ../valid/images
+test: ../test/images
+
+nc: 28
+names: ['1x1 blau', '1x1 gelb', '1x1 rot', '1x2 blau', '1x2 gelb', '1x2 rot', '1x3 blau', '1x3 gelb', '1x3 rot', '1x4 blau', '1x4 gelb', '1x4 rot', '2x2 blau', '2x2 gelb', '2x2 rot', '2x3 blau', '2x3 gelb', '2x3 rot', '2x4 blau', '2x4 gelb', '2x4 rot', '2x6 blau', '2x6 gelb', '2x6 rot', '2x8 blau', '2x8 gelb', '2x8 rot', 'zusammengesteckt']
+
+roboflow:
+  workspace: dominiks-workspace
+  project: smartbricks
+  version: 4
+  license: Platform Dataset License 1.0
+  url: https://universe.roboflow.com/dominiks-workspace/smartbricks/dataset/4
