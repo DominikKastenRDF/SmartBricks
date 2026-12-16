@@ -169,11 +169,16 @@ class SmartBricksLauncher:
             self.is_running = True
             self.root.after(0, lambda: self.stop_btn.config(state=tk.NORMAL))
 
+            # UTF-8 erzwingen, damit Umlaute aus Subprozessen sauber im Log erscheinen
+            sub_env = os.environ.copy()
+            sub_env["PYTHONUTF8"] = "1"
+
             # 1. FastAPI + YOLOv11m Backend starten
             self.log("[SYSTEM] Starte FastAPI & lade YOLOv11m-Modell...")
             self.api_process = subprocess.Popen(
                 [python_exe, "-m", "uvicorn", "backend.main:app", "--host", API_HOST, "--port", API_PORT],
                 cwd=str(BASE_DIR),
+                env=sub_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -184,13 +189,14 @@ class SmartBricksLauncher:
 
             time.sleep(2.5)
 
-            # 2. OneDrive / SharePoint Bridge starten
+            # 2. OneDrive / SharePoint Bridge starten (-u für sofortige Live-Logs ohne Pufferung)
             worker_path = BASE_DIR / "backend" / "onedrive_worker.py"
             if worker_path.exists():
                 self.log("[SYSTEM] Starte OneDrive/SharePoint-Bridge...")
                 self.bridge_process = subprocess.Popen(
-                    [python_exe, str(worker_path)],
+                    [python_exe, "-u", str(worker_path)],
                     cwd=str(BASE_DIR),
+                    env=sub_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
