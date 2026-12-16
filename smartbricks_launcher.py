@@ -1,283 +1,231 @@
 import os
 import sys
 import time
-import urllib.request
-import subprocess
 import threading
+import subprocess
+import webbrowser
 import tkinter as tk
 from tkinter import scrolledtext
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+VENV_DIR = BASE_DIR / ".venv"
+VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+REQ_FILE = BASE_DIR / "requirements.txt"
+
+API_HOST = "127.0.0.1"
+API_PORT = "8000"
+SWAGGER_URL = f"http://{API_HOST}:{API_PORT}/docs"
 
 
 class SmartBricksLauncher:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("SmartBricks KI-Server & Bridge Steuerung")
-        self.root.geometry("780x500")
+        self.root.title("SmartBricks - KI & OneDrive Launcher")
+        self.root.geometry("760x520")
         self.root.configure(bg="#1e1e1e")
 
-        # Arbeitsverzeichnis sicher auf den Projekt-Hauptordner setzen
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        if os.path.basename(current_dir).lower() == "backend":
-            self.project_dir = os.path.dirname(current_dir)
-        else:
-            self.project_dir = current_dir
-        os.chdir(self.project_dir)
-
-        self.server_process: subprocess.Popen | None = None
-        self.worker_process: subprocess.Popen | None = None
+        self.api_process = None
+        self.bridge_process = None
+        self.is_running = False
 
         self._build_ui()
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.log(f"Arbeitsverzeichnis: {BASE_DIR}")
+        self.log(f"Aktiver System-Interpreter: {sys.executable}")
+        self.log("Bereit. Klicke auf 'ALLES STARTEN'.")
+        self.log("-" * 70)
 
     def _build_ui(self):
-        # --- Kopfzeile & Status ---
-        header_frame = tk.Frame(self.root, bg="#1e1e1e", pady=12, padx=15)
-        header_frame.pack(fill="x")
+        header = tk.Frame(self.root, bg="#1e1e1e")
+        header.pack(fill=tk.X, padx=15, pady=(12, 8))
 
-        title_label = tk.Label(
-            header_frame,
-            text="SmartBricks API & OneDrive-Bridge",
-            font=("Segoe UI", 14, "bold"),
+        title_lbl = tk.Label(
+            header,
+            text="SmartBricks Control Center (YOLOv11m + FastAPI + OneDrive)",
+            font=("Segoe UI", 12, "bold"),
             fg="#ffffff",
             bg="#1e1e1e",
         )
-        title_label.pack(side="left")
+        title_lbl.pack(side=tk.LEFT)
 
-        self.status_label = tk.Label(
-            header_frame,
-            text="● GESTOPPT",
-            font=("Segoe UI", 11, "bold"),
-            fg="#f44336",
-            bg="#1e1e1e",
-        )
-        self.status_label.pack(side="right")
-
-        # --- Steuerungs-Buttons ---
-        btn_frame = tk.Frame(self.root, bg="#1e1e1e", pady=5, padx=15)
-        btn_frame.pack(fill="x")
+        btn_frame = tk.Frame(self.root, bg="#1e1e1e")
+        btn_frame.pack(fill=tk.X, padx=15, pady=6)
 
         self.start_btn = tk.Button(
             btn_frame,
-            text="▶  ALLES STARTEN (Server + Bridge)",
-            font=("Segoe UI", 11, "bold"),
-            bg="#2e7d32",
-            fg="#ffffff",
-            activebackground="#1b5e20",
-            activeforeground="#ffffff",
-            relief="flat",
-            padx=18,
-            pady=8,
+            text="ALLES STARTEN",
+            command=self.start_all_thread,
+            bg="#28a745",
+            fg="white",
+            font=("Segoe UI", 10, "bold"),
+            padx=16,
+            pady=6,
+            relief=tk.FLAT,
             cursor="hand2",
-            command=self.start_all,
         )
-        self.start_btn.pack(side="left", padx=(0, 10))
+        self.start_btn.pack(side=tk.LEFT, padx=(0, 10))
 
         self.stop_btn = tk.Button(
             btn_frame,
-            text="■  ALLES STOPPEN",
-            font=("Segoe UI", 11, "bold"),
-            bg="#c62828",
-            fg="#ffffff",
-            activebackground="#8e0000",
-            activeforeground="#ffffff",
-            relief="flat",
-            padx=18,
-            pady=8,
-            cursor="hand2",
-            state="disabled",
+            text="ALLES STOPPEN",
             command=self.stop_all,
+            bg="#dc3545",
+            fg="white",
+            font=("Segoe UI", 10, "bold"),
+            padx=16,
+            pady=6,
+            relief=tk.FLAT,
+            state=tk.DISABLED,
+            cursor="hand2",
         )
-        self.stop_btn.pack(side="left", padx=(0, 10))
+        self.stop_btn.pack(side=tk.LEFT, padx=(0, 10))
 
-        # Checkbox für die OneDrive-Bridge standardmäßig aktiv
-        self.use_worker_var = tk.BooleanVar(value=True)
-        self.worker_check = tk.Checkbutton(
+        self.docs_btn = tk.Button(
             btn_frame,
-            text="OneDrive-Bridge (onedrive_worker.py) mitstarten",
-            variable=self.use_worker_var,
+            text="Swagger UI öffnen (/docs)",
+            command=lambda: webbrowser.open(SWAGGER_URL),
+            bg="#007bff",
+            fg="white",
             font=("Segoe UI", 10),
-            fg="#cccccc",
-            bg="#1e1e1e",
-            selectcolor="#333333",
-            activebackground="#1e1e1e",
-            activeforeground="#ffffff",
+            padx=14,
+            pady=6,
+            relief=tk.FLAT,
+            cursor="hand2",
         )
-        self.worker_check.pack(side="right")
-
-        # --- Terminal-Ausgabe (Live-Logs) ---
-        log_frame = tk.Frame(self.root, bg="#1e1e1e", padx=15, pady=10)
-        log_frame.pack(fill="both", expand=True)
+        self.docs_btn.pack(side=tk.RIGHT)
 
         self.log_box = scrolledtext.ScrolledText(
-            log_frame,
-            font=("Consolas", 10),
+            self.root,
+            wrap=tk.WORD,
+            font=("Consolas", 9),
             bg="#121212",
-            fg="#d4d4d4",
-            insertbackground="#ffffff",
-            relief="flat",
-            state="disabled",
+            fg="#e0e0e0",
+            insertbackground="white",
+            relief=tk.FLAT,
         )
-        self.log_box.pack(fill="both", expand=True)
+        self.log_box.pack(fill=tk.BOTH, expand=True, padx=15, pady=(6, 15))
 
-        self.append_log(f"Arbeitsverzeichnis: {self.project_dir}\n")
-        self.append_log(f"Python-Umgebung:    {sys.executable}\n")
-        self.append_log("Bereit. Klicke auf 'ALLES STARTEN'.\n" + "-" * 70 + "\n")
+    def log(self, message: str):
+        def _append():
+            self.log_box.insert(tk.END, message + "\n")
+            self.log_box.see(tk.END)
 
-    def append_log(self, text: str):
-        self.log_box.configure(state="normal")
-        self.log_box.insert("end", text)
-        self.log_box.see("end")
-        self.log_box.configure(state="disabled")
+        self.root.after(0, _append)
 
-    def _stream_output(self, pipe, prefix: str = ""):
-        try:
-            for line in iter(pipe.readline, ""):
-                if line:
-                    self.root.after(0, self.append_log, f"{prefix}{line}")
-        except Exception:
-            pass
-        finally:
-            pipe.close()
+    def ensure_venv(self) -> str:
+        """Prüft auf lokale .venv und richtet sie bei Bedarf inkl. requirements.txt automatisch ein."""
+        if VENV_PYTHON.exists():
+            self.log(f"[SYSTEM] Lokale .venv gefunden: {VENV_PYTHON}")
+            return str(VENV_PYTHON)
 
-    def _wait_and_start_worker(self):
-        """Wartet, bis FastAPI auf Port 8000 antwortet, und startet dann den OneDrive-Worker."""
-        worker_script = os.path.join(self.project_dir, "backend", "onedrive_worker.py")
-        if not os.path.exists(worker_script):
-            self.root.after(
-                0,
-                self.append_log,
-                f"[FEHLER] Datei nicht gefunden: {worker_script}\n",
+        self.log("[SETUP] Keine lokale .venv gefunden. Erstelle virtuelle Umgebung (einmalig)...")
+        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], cwd=str(BASE_DIR), check=True)
+
+        if REQ_FILE.exists():
+            self.log("[SETUP] Installiere Pakete aus requirements.txt (bitte ca. 1–2 Min. warten)...")
+            subprocess.run(
+                [str(VENV_PYTHON), "-m", "pip", "install", "--upgrade", "pip"],
+                cwd=str(BASE_DIR),
+                check=True,
             )
-            return
-
-        # Bis zu 20 Sekunden warten, bis FastAPI bereit ist (YOLOv11m-Ladezeit)
-        server_ready = False
-        for _ in range(40):
-            if self.server_process is None or self.server_process.poll() is not None:
-                return
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:8000/docs", timeout=1):
-                    server_ready = True
-                    break
-            except Exception:
-                time.sleep(0.5)
-
-        if not server_ready:
-            self.root.after(
-                0,
-                self.append_log,
-                "[WARNUNG] FastAPI hat nicht rechtzeitig geantwortet – starte Bridge trotzdem...\n",
-            )
-
-        self.root.after(
-            0, self.append_log, "\n[SYSTEM] Starte OneDrive-Bridge Worker...\n"
-        )
-
-        # -u erzwingt ungepufferte Ausgaben, damit Logs sofort im Fenster erscheinen
-        cmd = [sys.executable, "-u", worker_script]
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-        try:
-            self.worker_process = subprocess.Popen(
-                cmd,
-                cwd=self.project_dir,
+            req_proc = subprocess.Popen(
+                [str(VENV_PYTHON), "-m", "pip", "install", "-r", str(REQ_FILE)],
+                cwd=str(BASE_DIR),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                bufsize=1,
-                creationflags=creationflags,
+                encoding="utf-8",
+                errors="replace",
             )
-            threading.Thread(
-                target=self._stream_output,
-                args=(self.worker_process.stdout, "[BRIDGE] "),
-                daemon=True,
-            ).start()
-        except Exception as exc:
-            self.root.after(
-                0,
-                self.append_log,
-                f"[FEHLER] OneDrive-Worker konnte nicht gestartet werden: {exc}\n",
-            )
+            for line in req_proc.stdout:
+                clean = line.strip()
+                if clean:
+                    self.log(f"[PIP] {clean}")
+            req_proc.wait()
+            if req_proc.returncode != 0:
+                raise RuntimeError("Installation der requirements.txt fehlgeschlagen.")
 
-    def _kill_process_tree(self, proc: subprocess.Popen | None):
-        if proc is None:
+        self.log("[SETUP] Virtuelle Umgebung erfolgreich eingerichtet!")
+        return str(VENV_PYTHON)
+
+    def _stream_output(self, proc: subprocess.Popen, prefix: str):
+        try:
+            for line in proc.stdout:
+                clean = line.strip()
+                if clean:
+                    self.log(f"[{prefix}] {clean}")
+        except Exception as exc:
+            self.log(f"[{prefix}] Stream beendet: {exc}")
+
+    def start_all_thread(self):
+        if self.is_running:
             return
-        if proc.poll() is None:
-            if os.name == "nt":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
+        self.start_btn.config(state=tk.DISABLED)
+        threading.Thread(target=self._start_services, daemon=True).start()
+
+    def _start_services(self):
+        try:
+            python_exe = self.ensure_venv()
+            self.is_running = True
+            self.root.after(0, lambda: self.stop_btn.config(state=tk.NORMAL))
+
+            # 1. FastAPI + YOLOv11m Backend starten
+            self.log("[SYSTEM] Starte FastAPI & lade YOLOv11m-Modell...")
+            self.api_process = subprocess.Popen(
+                [python_exe, "-m", "uvicorn", "backend.main:app", "--host", API_HOST, "--port", API_PORT],
+                cwd=str(BASE_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            threading.Thread(target=self._stream_output, args=(self.api_process, "API"), daemon=True).start()
+
+            time.sleep(2.5)
+
+            # 2. OneDrive / SharePoint Bridge starten
+            worker_path = BASE_DIR / "backend" / "onedrive_worker.py"
+            if worker_path.exists():
+                self.log("[SYSTEM] Starte OneDrive/SharePoint-Bridge...")
+                self.bridge_process = subprocess.Popen(
+                    [python_exe, str(worker_path)],
+                    cwd=str(BASE_DIR),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                 )
+                threading.Thread(
+                    target=self._stream_output, args=(self.bridge_process, "BRIDGE"), daemon=True
+                ).start()
             else:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                self.log("[WARNUNG] backend/onedrive_worker.py nicht gefunden.")
 
-    def start_all(self):
-        if self.server_process is not None and self.server_process.poll() is None:
-            return
-
-        self.append_log("\n[SYSTEM] Starte FastAPI & lade YOLOv11m-Modell...\n")
-
-        cmd = [
-            sys.executable,
-            "-m",
-            "uvicorn",
-            "backend.main:app",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8000",
-        ]
-
-        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-        try:
-            self.server_process = subprocess.Popen(
-                cmd,
-                cwd=self.project_dir,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                creationflags=creationflags,
-            )
         except Exception as exc:
-            self.append_log(f"[FEHLER] Server konnte nicht gestartet werden: {exc}\n")
-            return
-
-        threading.Thread(
-            target=self._stream_output,
-            args=(self.server_process.stdout, "[API] "),
-            daemon=True,
-        ).start()
-
-        if self.use_worker_var.get():
-            threading.Thread(target=self._wait_and_start_worker, daemon=True).start()
-
-        self.status_label.configure(text="● LÄUFT (API + Bridge)", fg="#4caf50")
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.worker_check.configure(state="disabled")
+            self.log(f"[FEHLER] Start fehlgeschlagen: {exc}")
+            self.is_running = False
+            self.root.after(0, lambda: self.start_btn.config(state=tk.NORMAL))
+            self.root.after(0, lambda: self.stop_btn.config(state=tk.DISABLED))
 
     def stop_all(self):
-        self.append_log("\n[SYSTEM] Stoppe KI-Server und OneDrive-Bridge...\n")
+        self.log("[SYSTEM] Stoppe laufende Dienste...")
+        for name, proc in [("API", self.api_process), ("BRIDGE", self.bridge_process)]:
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=4)
+                    self.log(f"[{name}] Sauber beendet.")
+                except Exception:
+                    proc.kill()
+                    self.log(f"[{name}] Beendet (kill).")
 
-        self._kill_process_tree(self.worker_process)
-        self.worker_process = None
-
-        self._kill_process_tree(self.server_process)
-        self.server_process = None
-
-        self.status_label.configure(text="● GESTOPPT", fg="#f44336")
-        self.start_btn.configure(state="normal")
-        self.stop_btn.configure(state="disabled")
-        self.worker_check.configure(state="normal")
-        self.append_log(
-            "[SYSTEM] Alle Dienste wurden sauber beendet.\n" + "-" * 70 + "\n"
-        )
+        self.api_process = None
+        self.bridge_process = None
+        self.is_running = False
+        self.start_btn.config(state=tk.NORMAL)
+        self.stop_btn.config(state=tk.DISABLED)
 
     def on_close(self):
         self.stop_all()
@@ -287,4 +235,5 @@ class SmartBricksLauncher:
 if __name__ == "__main__":
     root = tk.Tk()
     app = SmartBricksLauncher(root)
+    root.protocol("WM_DELETE_WINDOW", app.on_close)
     root.mainloop()

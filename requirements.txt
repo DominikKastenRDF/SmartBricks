@@ -1,8 +1,10 @@
-ultralytics
-albumentations
-opencv-python
 fastapi
-uvicorn
-pyyaml
-msal
+uvicorn[standard]
+ultralytics
+opencv-python-headless
+pillow
+numpy
+python-multipart
 python-dotenv
+requests
+msal

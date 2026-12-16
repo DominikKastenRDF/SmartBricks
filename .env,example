@@ -1,0 +1,22 @@
+# ==============================================================================
+# SmartBricks - Umgebungsvariablen (Vorlage für .env)
+# ==============================================================================
+# Kopiere diese Datei als '.env' in das Hauptverzeichnis und trage deine eigenen
+# Zugangsdaten ein. Ohne '.env' läuft das System automatisch im lokalen Demo-Modus
+# (FastAPI + YOLOv11m aktiv, OneDrive/SharePoint-Synchronisation deaktiviert).
+
+# --- Microsoft Entra ID (Azure App Registration) ---
+CLIENT_ID=deine-azure-client-id
+TENANT_ID=deine-azure-tenant-id
+CLIENT_SECRET=dein-azure-client-secret
+
+# --- SharePoint / OneDrive Ziel-Konfiguration ---
+# Entweder DRIVE_ID direkt angeben oder SITE_ID (dann wird das Standard-Drive genutzt)
+DRIVE_ID=deine-sharepoint-drive-id
+SITE_ID=deine-sharepoint-site-id
+
+# --- Ordnerpfade im Drive & Worker-Einstellungen ---
+INPUT_FOLDER=SmartBricks/Input
+OUTPUT_FOLDER=SmartBricks/Processed
+API_PREDICT_URL=http://127.0.0.1:8000/predict
+POLL_INTERVAL=5

@@ -1,133 +1,141 @@
 import os
-import json
+import sys
 import time
-import shutil
-import urllib.request
-import urllib.error
-import uuid
+from pathlib import Path
+import msal
+import requests
+from dotenv import load_dotenv
 
-# --- 1. PFAD ZUM LOKALEN ONEDRIVE-ORDNER ---
-BRIDGE_DIR = r"C:\Users\Domin\Rudolf-Diesel-Fachschule - Nürnberg\WIV_2527_KiKon - Kasten_SmartBricks"
+# Pfade relativ zum Projektverzeichnis auflösen
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
-INBOX_DIR = os.path.join(BRIDGE_DIR, "inbox")
-OUTBOX_DIR = os.path.join(BRIDGE_DIR, "outbox")
-PROCESSED_DIR = os.path.join(BRIDGE_DIR, "processed")
+# Konfiguration aus .env laden
+CLIENT_ID = os.getenv("CLIENT_ID")
+TENANT_ID = os.getenv("TENANT_ID")
+CLIENT_SECRET = os.getenv("CLIENT_SECRET")
+SITE_ID = os.getenv("SITE_ID")
+DRIVE_ID = os.getenv("DRIVE_ID")
 
-API_URL = "http://127.0.0.1:8000/analyze"
+INPUT_FOLDER = os.getenv("INPUT_FOLDER", "SmartBricks/Input")
+PROCESSED_FOLDER = os.getenv("OUTPUT_FOLDER", "SmartBricks/Processed")
+API_PREDICT_URL = os.getenv("API_PREDICT_URL", "http://127.0.0.1:8000/predict")
+POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "5"))
 
-for folder in [INBOX_DIR, OUTBOX_DIR, PROCESSED_DIR]:
-    os.makedirs(folder, exist_ok=True)
+# Schutz für fremde Rechner ohne .env (z. B. bei der Hochschulabgabe)
+REQUIRED_VARS = {
+    "CLIENT_ID": CLIENT_ID,
+    "TENANT_ID": TENANT_ID,
+    "CLIENT_SECRET": CLIENT_SECRET,
+}
+missing = [k for k, v in REQUIRED_VARS.items() if not v or v.startswith("deine-")]
+
+if missing:
+    print(f"[BRIDGE-HINWEIS] Keine gültigen Zugangsdaten in .env gefunden (fehlend: {', '.join(missing)}).")
+    print("[BRIDGE-HINWEIS] OneDrive/SharePoint-Sync wird im lokalen Demo-Modus übersprungen.")
+    print("[BRIDGE-HINWEIS] FastAPI & YOLOv11m sind unter http://127.0.0.1:8000/docs voll einsatzbereit.")
+    sys.exit(0)
+
+AUTHORITY = f"https://login.microsoftonline.com/{TENANT_ID}"
+SCOPES = ["https://graph.microsoft.com/.default"]
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
 
 
-def warte_auf_datei_freigabe(dateipfad: str, timeout: float = 10.0) -> bool:
-    """Wartet, bis OneDrive die Bilddatei vollständig heruntergeladen hat."""
-    start = time.time()
-    letzte_groesse = -1
-
-    while time.time() - start < timeout:
-        try:
-            aktuelle_groesse = os.path.getsize(dateipfad)
-            if aktuelle_groesse > 0 and aktuelle_groesse == letzte_groesse:
-                with open(dateipfad, "rb"):
-                    return True
-            letzte_groesse = aktuelle_groesse
-        except (OSError, PermissionError):
-            pass
-        time.sleep(0.4)
-    return False
-
-
-def sende_an_fastapi(dateipfad: str) -> dict:
-    """Sendet das Bild an den laufenden SmartBricks FastAPI-Server."""
-    boundary = f"----SmartBricksBoundary{uuid.uuid4().hex}"
-    dateiname = os.path.basename(dateipfad)
-
-    with open(dateipfad, "rb") as f:
-        bild_daten = f.read()
-
-    body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{dateiname}"\r\n'
-        f"Content-Type: image/jpeg\r\n\r\n"
-    ).encode("utf-8") + bild_daten + f"\r\n--{boundary}--\r\n".encode("utf-8")
-
-    req = urllib.request.Request(
-        API_URL,
-        data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
+def get_access_token() -> str:
+    app = msal.ConfidentialClientApplication(
+        CLIENT_ID,
+        authority=AUTHORITY,
+        client_credential=CLIENT_SECRET,
     )
+    result = app.acquire_token_for_client(scopes=SCOPES)
+    if "access_token" not in result:
+        raise RuntimeError(f"Azure-Authentifizierung fehlgeschlagen: {result.get('error_description', result)}")
+    return result["access_token"]
 
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+
+def get_drive_base_url() -> str:
+    if DRIVE_ID:
+        return f"https://graph.microsoft.com/v1.0/drives/{DRIVE_ID}"
+    if SITE_ID:
+        return f"https://graph.microsoft.com/v1.0/sites/{SITE_ID}/drive"
+    raise RuntimeError("Weder DRIVE_ID noch SITE_ID in der .env definiert.")
 
 
-# --- 2. Überwachungs-Loop für den OneDrive-Ordner ---
-def run_bridge_worker():
-    print(f"Überwache OneDrive-Inbox: {INBOX_DIR}")
-    print(f"Verbinde mit lokalem KI-Server: {API_URL}")
-    print("Warte auf neue Bilder aus SharePoint / Power Automate...")
+def list_input_images(headers: dict, drive_url: str) -> list:
+    url = f"{drive_url}/root:/{INPUT_FOLDER}:/children"
+    resp = requests.get(url, headers=headers, timeout=20)
+    resp.raise_for_status()
+    items = resp.json().get("value", [])
+    return [
+        item for item in items
+        if "file" in item and item.get("name", "").lower().endswith(IMAGE_EXTENSIONS)
+    ]
+
+
+def download_file(headers: dict, drive_url: str, item_id: str) -> bytes:
+    url = f"{drive_url}/items/{item_id}/content"
+    resp = requests.get(url, headers=headers, timeout=30)
+    resp.raise_for_status()
+    return resp.content
+
+
+def ensure_folder_id(headers: dict, drive_url: str, folder_path: str) -> str:
+    url = f"{drive_url}/root:/{folder_path}"
+    resp = requests.get(url, headers=headers, timeout=15)
+    resp.raise_for_status()
+    return resp.json()["id"]
+
+
+def move_to_processed(headers: dict, drive_url: str, item_id: str, target_folder_id: str, filename: str):
+    url = f"{drive_url}/items/{item_id}"
+    payload = {
+        "parentReference": {"id": target_folder_id},
+        "name": filename,
+    }
+    resp = requests.patch(url, headers={**headers, "Content-Type": "application/json"}, json=payload, timeout=20)
+    resp.raise_for_status()
+
+
+def send_to_yolo_api(filename: str, image_bytes: bytes) -> dict:
+    files = {"file": (filename, image_bytes, "image/jpeg")}
+    resp = requests.post(API_PREDICT_URL, files=files, timeout=30)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def run_worker():
+    drive_url = get_drive_base_url()
+    print(f"[BRIDGE] Verbunden mit Graph API: {drive_url}")
+    print(f"[BRIDGE] Überwache Ordner: '{INPUT_FOLDER}' (Intervall: {POLL_INTERVAL}s)")
 
     while True:
         try:
-            for filename in os.listdir(INBOX_DIR):
-                if not filename.lower().endswith((".png", ".jpg", ".jpeg")):
-                    continue
+            token = get_access_token()
+            headers = {"Authorization": f"Bearer {token}"}
+            images = list_input_images(headers, drive_url)
 
-                img_path = os.path.join(INBOX_DIR, filename)
-                item_id, _ = os.path.splitext(filename)  # Dateiname = SharePoint Element-ID
+            if images:
+                target_folder_id = ensure_folder_id(headers, drive_url, PROCESSED_FOLDER)
 
-                if not warte_auf_datei_freigabe(img_path):
-                    continue  # Datei wird gerade noch von OneDrive geschrieben
+            for item in images:
+                item_id = item["id"]
+                name = item["name"]
+                print(f"[BRIDGE] Neues Bild erkannt: {name}")
 
-                print(f"\n[SharePoint ID {item_id}] Bild erkannt – sende an KI-Server...")
-                api_res = sende_an_fastapi(img_path)
+                img_bytes = download_file(headers, drive_url, item_id)
+                prediction = send_to_yolo_api(name, img_bytes)
+                print(f"[BRIDGE] KI-Auswertung für {name} abgeschlossen: {prediction}")
 
-                # Exaktes JSON-Schema für Power Automate Flow 2 ("OneDrive zu SharePoint")
-                anzahl = api_res.get("anzahl_erkannt", 0)
-                if anzahl == 0 or not api_res.get("erfolg"):
-                    result_data = {
-                        "ItemID": item_id,
-                        "ErkannterStein": "Kein Stein erkannt",
-                        "ZugewiesenerRegalplatz": "-",
-                        "KiKonfidenz": 0.0,
-                    }
-                else:
-                    # Fallback auf haupt_klasse/haupt_regalfach, falls noch eine ältere main.py läuft
-                    alle_steine = api_res.get("alle_klassen") or api_res.get("haupt_klasse", "-")
-                    alle_faecher = api_res.get("alle_regalfaecher") or api_res.get("haupt_regalfach", "-")
+                move_to_processed(headers, drive_url, item_id, target_folder_id, name)
+                print(f"[BRIDGE] {name} nach '{PROCESSED_FOLDER}' verschoben.")
 
-                    # Konfidenz als Prozentwert (z. B. 96.1) übernehmen
-                    konfidenz_wert = float(api_res.get("haupt_konfidenz", 0.0))
-                    if 0.0 < konfidenz_wert <= 1.0:
-                        konfidenz_wert = round(konfidenz_wert * 100, 1)
+        except requests.exceptions.ConnectionError:
+            print("[BRIDGE] Warte auf lokale FastAPI-Verbindung...")
+        except Exception as exc:
+            print(f"[BRIDGE-FEHLER] {exc}")
 
-                    result_data = {
-                        "ItemID": item_id,
-                        "ErkannterStein": alle_steine,
-                        "ZugewiesenerRegalplatz": alle_faecher,
-                        "KiKonfidenz": konfidenz_wert,
-                    }
-
-                # Ergebnis als {item_id}.json in die Outbox schreiben
-                out_json_path = os.path.join(OUTBOX_DIR, f"{item_id}.json")
-                with open(out_json_path, "w", encoding="utf-8") as f:
-                    json.dump(result_data, f, ensure_ascii=False)
-
-                # Verarbeitetes Bild ins Archiv verschieben
-                archiv_path = os.path.join(PROCESSED_DIR, filename)
-                if os.path.exists(archiv_path):
-                    os.remove(archiv_path)
-                shutil.move(img_path, archiv_path)
-                print(f"[SharePoint ID {item_id}] Fertig ({anzahl} Stein(e)) -> {result_data}")
-
-        except urllib.error.URLError as e:
-            print(f"[FEHLER] KI-Server unter {API_URL} nicht erreichbar: {e}")
-        except Exception as e:
-            print(f"Fehler im Bridge-Worker: {e}")
-
-        time.sleep(1)
+        time.sleep(POLL_INTERVAL)
 
 
 if __name__ == "__main__":
-    run_bridge_worker()
+    run_worker()
